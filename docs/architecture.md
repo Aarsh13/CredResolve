@@ -37,6 +37,12 @@ A PRD requires an attributed problem, affected user, and expected outcome. It in
 
 An approved PRD creates local tickets with owners, dependencies and acceptance criteria. Engineering updates progress and blockers. Completing all active tickets requests outcome validation. Rejected validation reopens the request and records the feedback.
 
+## Optional connectors
+
+Engineering can publish a ticket to a configured GitHub repository and explicitly sync its open or closed status. An approved sandbox candidate can be published as a draft PR on a generated branch. The draft adds a scoped fixture that the proposal checker executes against the reconciliation snapshot. The audit records the confirmed remote artifact.
+
+Engineering can attach evidence from an operator-configured HTTPS endpoint. The connector sends a component and optional date with a read-only credential, accepts structured observations with references, and records the result on the request. It has no write operation or arbitrary URL selection.
+
 ## State and recovery
 
 | Record | Storage |

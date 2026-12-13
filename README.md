@@ -37,6 +37,10 @@ npm run eval
 - [Evaluation cases](scripts/evaluate.mjs) and [recorded results](docs/evaluation-results.json)
 - [Architecture](docs/architecture.md), [decision log](docs/decisions.md), and [known limitations](docs/limitations.md)
 
+## Connect external services
+
+The [integration guide](docs/integrations.md) lists the credentials and permissions for live OpenAI evaluation, GitHub Issues and draft PRs, and a read-only evidence service. Follow-ups stay in the workspace. The demo continues to run without credentials.
+
 ## Run on a shared instance
 
 Set `DEMO_MODE=false`, provide `CREDRESOLVE_USERS` as a JSON array, and run a single Node process with a writable persistent volume for the SQLite file. Each account has an `id`, `name`, `role`, and unique `password` of at least 12 characters. Valid roles are `requester`, `engineer`, `product`, and `admin`. Supply credentials through the host secret manager and expose the service through an HTTPS reverse proxy that preserves the request host. Set `COOKIE_SECURE=true`. The `/healthz` endpoint checks SQLite connectivity.
@@ -47,3 +51,5 @@ docker run --rm --env-file ./deployment.env -p 127.0.0.1:3000:3000 -v credresolv
 ```
 
 Supply deployment settings and account credentials in `deployment.env`. `COOKIE_SECURE=true` requires HTTPS access from the browser. The container runs as an unprivileged user and defaults to authenticated mode.
+
+Run `npm run smoke:docker` with a running Docker Engine to build the image, start an isolated container with synthetic credentials, and verify that SQLite records survive container recreation.

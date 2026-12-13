@@ -5,6 +5,8 @@ import { openStore } from './store.mjs';
 import { createAuth } from './auth.mjs';
 import { createAgent } from './agent.mjs';
 import { createProvider } from './provider.mjs';
+import { createGitHub } from './github.mjs';
+import { createEvidenceGateway } from './evidence.mjs';
 import { scenarios } from './fixtures.mjs';
 
 const webFiles = {
@@ -48,7 +50,9 @@ async function readBody(request) {
   }
 }
 
-export function createApp({ file = 'data/credresolve.sqlite', demo = true, configuredUsers, secure = false, key, model, transport, followUpMs } = {}) {
+export function createApp({ file = 'data/credresolve.sqlite', demo = true, configuredUsers, secure = false, key, model, transport, followUpMs, github: githubOptions, evidence: evidenceOptions } = {}) {
+  const github = createGitHub(githubOptions);
+  const evidence = createEvidenceGateway(evidenceOptions);
   const store = openStore(file, { followUpMs });
   const auth = createAuth(store.db, { demo, configuredUsers, secure });
   const provider = createProvider({ key, model, transport });
@@ -102,7 +106,7 @@ export function createApp({ file = 'data/credresolve.sqlite', demo = true, confi
       if (!path.startsWith('/api/')) throw problem(404, 'Page not found.');
       if (method === 'POST' && request.headers.origin && URL.parse(request.headers.origin)?.host !== authority?.host) throw problem(403, 'This action must originate from the same site.');
       const actor = auth.actor(request);
-      if (method === 'GET' && path === '/api/session') return json(response, 200, { actor, demo, users: auth.users, provider: { mode: provider.mode, model: provider.model } });
+      if (method === 'GET' && path === '/api/session') return json(response, 200, { actor, demo, users: auth.users, provider: { mode: provider.mode, model: provider.model }, github: actor && github ? { repository: github.repository } : null, evidenceConnected: Boolean(actor && evidence) });
       if (method === 'POST' && path === '/api/login') {
         track(request);
         const body = await readBody(request);
@@ -156,6 +160,10 @@ export function createApp({ file = 'data/credresolve.sqlite', demo = true, confi
       } else if (action === 'retry') {
         if (!state.pendingTurn || agent.busy(state.id)) throw problem(409, 'No interrupted agent turn is available.');
         background(() => agent.retry(state), id);
+      } else if (['github-publish-pr', 'github-publish-issue', 'github-push-status', 'github-pull-status'].includes(action)) {
+        await agent.githubAction(state, actor, action, { ticketId: textField(body, 'ticketId', 60, action !== 'github-publish-pr') }, github);
+      } else if (action === 'inspect-external-evidence') {
+        await agent.externalEvidence(state, actor, { component: textField(body, 'component', 60), day: textField(body, 'day', 10, false) }, evidence);
       } else {
         const reason = textField(body, 'reason', 700, false);
         agent.action(state, actor, action, { ...body, reason });
@@ -183,7 +191,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const followUpHours = Number(process.env.FOLLOW_UP_HOURS || 24);
   if (!Number.isFinite(followUpHours) || followUpHours <= 0) throw new Error('FOLLOW_UP_HOURS must be a positive number.');
   if (demo && !loopback.has(host)) throw new Error('The demonstration role switcher requires a loopback host.');
-  const app = createApp({ file: process.env.DATABASE_PATH, demo, configuredUsers: process.env.CREDRESOLVE_USERS, secure: process.env.COOKIE_SECURE === 'true', key: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL, followUpMs: followUpHours * 3600000 });
+  const app = createApp({ file: process.env.DATABASE_PATH, demo, configuredUsers: process.env.CREDRESOLVE_USERS, secure: process.env.COOKIE_SECURE === 'true', key: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL, followUpMs: followUpHours * 3600000,
+    github: { repository: process.env.GITHUB_REPOSITORY, token: process.env.GITHUB_TOKEN, base: process.env.GITHUB_PR_BASE },
+    evidence: { endpoint: process.env.EVIDENCE_ENDPOINT, token: process.env.EVIDENCE_TOKEN } });
   app.server.listen(port, host, () => {
     const address = app.server.address();
     process.stdout.write(`CredResolve running at http://${host.includes(':') ? `[${host}]` : host}:${address.port} (${process.env.OPENAI_API_KEY ? 'OpenAI' : 'deterministic demo rules'})\n`);

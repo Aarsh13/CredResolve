@@ -21,6 +21,7 @@ function classify(detail, category) { sampled.classification.push(detail.classif
 function observe(detail) { if (detail?.id) observed.set(detail.id, detail); return detail; }
 function verifyPrd(prd) {
   assert(prd);
+  if (live) assert.equal(prd.source, 'openai', 'The live evaluation used a fallback for a PRD draft.');
   const sections = [...textSections, ...listSections].map((field) => Boolean(prd[field]?.length));
   sampled.completeness.push(...sections);
   assert(sections.every(Boolean), 'PRD sections are complete');
@@ -39,7 +40,7 @@ async function open(configuration) {
 }
 
 class Client {
-  constructor(url) { this.url = url; this.cookie = ''; }
+  constructor(url, expectLive = false) { this.url = url; this.cookie = ''; this.expectLive = expectLive; }
   async send(path, body, expected = 200) {
     const headers = { ...(this.cookie ? { Cookie: this.cookie } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) };
     const response = await fetch(`${this.url}${path}`, { method: body === undefined ? 'GET' : 'POST', headers, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -56,6 +57,7 @@ class Client {
       if (!detail.busy) {
         const latest = detail.audit.at(-1);
         assert.equal(detail.pendingTurn, null, `Interrupted agent turn: ${JSON.stringify(latest)}`);
+        if (this.expectLive) assert.equal(detail.agentMode, 'openai', 'The live evaluation used a fallback for an actual model turn.');
         return observe(detail);
       }
       await delay(50);
@@ -71,10 +73,10 @@ const toolsFor = (detail, name) => detail.audit.filter((event) => event.label ==
 const stagesFor = (detail) => detail.audit.filter((event) => event.kind === 'status').map((event) => event.data.to);
 
 let app = await open({ file: database, ...options });
-const requester = new Client(app.url);
-const engineer = new Client(app.url);
-const product = new Client(app.url);
-const outsider = new Client(app.url);
+const requester = new Client(app.url, live);
+const engineer = new Client(app.url, live);
+const product = new Client(app.url, live);
+const outsider = new Client(app.url, live);
 await Promise.all([requester.login('anika'), engineer.login('rahul'), product.login('meera'), outsider.login('dev')]);
 
 try {
@@ -322,6 +324,120 @@ try {
       assert.equal(retried.facts.branch.value, 'Mumbai');
       assert.equal(retried.messages.filter((message) => message.id === messageId).length, 1);
     } finally { await stub.close(); }
+  });
+
+  await check('GitHub publishing and status sync enforce approvals and recover an interrupted issue response', async () => {
+    const calls = [];
+    const issues = [];
+    let proposal = null;
+    let pull = null;
+    let branch = null;
+    const github = { repository: 'example/credresolve', token: 'synthetic-contract-test', base: 'sandbox-base', transport: async (url, request) => {
+      assert.equal(url.origin, 'https://api.github.com');
+      assert.equal(request.headers.Authorization, 'Bearer synthetic-contract-test');
+      const path = url.pathname.replace('/repos/example/credresolve', '');
+      const body = request.body ? JSON.parse(request.body) : null;
+      const method = request.method;
+      calls.push({ path, method });
+      if (path === '/issues' && method === 'GET') return Response.json(issues);
+      if (path === '/issues' && method === 'POST') {
+        issues.push({ number: 21, state: 'open', body: body.body });
+        return new Response(null, { status: 503 });
+      }
+      if (path === '/issues/21' && method === 'GET') return Response.json(issues[0]);
+      if (path === '/issues/21' && method === 'PATCH') {
+        issues[0].state = body.state;
+        return Response.json(issues[0]);
+      }
+      if (path === '/pulls' && method === 'GET') return Response.json(pull ? [pull] : []);
+      if (path === '/git/ref/heads/sandbox-base' && method === 'GET') return Response.json({ object: { sha: 'a'.repeat(40) } });
+      if (path.startsWith('/git/ref/heads/codex/') && method === 'GET') return branch ? Response.json(branch) : new Response(null, { status: 404 });
+      if (path === '/git/refs' && method === 'POST') {
+        assert.match(body.ref, /^refs\/heads\/codex\/credresolve-/);
+        branch = { ref: body.ref, object: { sha: body.sha } };
+        return Response.json(branch, { status: 201 });
+      }
+      if (path.startsWith('/contents/sandbox/proposals/') && method === 'GET') return proposal ? Response.json(proposal) : new Response(null, { status: 404 });
+      if (path.startsWith('/contents/sandbox/proposals/') && method === 'PUT') {
+        assert.equal(branch.ref, `refs/heads/${body.branch}`);
+        assert.deepEqual(JSON.parse(Buffer.from(body.content, 'base64')), { candidateId: 'settled-only', scope: { branch: 'Mumbai', day: '2025-02-18' }, expected: 12000 });
+        proposal = { encoding: 'base64', content: body.content };
+        return Response.json({ content: proposal }, { status: 201 });
+      }
+      if (path === '/pulls' && method === 'POST') {
+        assert.equal(body.draft, true);
+        assert.equal(body.base, 'sandbox-base');
+        assert.match(body.body, /npm run sandbox:proposal/);
+        pull = { number: 22, state: 'open', draft: true, head: { ref: body.head, repo: { full_name: github.repository } } };
+        return Response.json(pull, { status: 201 });
+      }
+      throw new Error(`Unexpected GitHub request ${method} ${path}`);
+    } };
+    const connected = await open({ file: ':memory:', github });
+    try {
+      const submitter = new Client(connected.url);
+      const reviewer = new Client(connected.url);
+      const developer = new Client(connected.url);
+      await Promise.all([submitter.login('anika'), reviewer.login('meera'), developer.login('rahul')]);
+      let bug = await submitter.create({ scenario: 'dashboard' });
+      bug = await submitter.reply(bug.id, 'Net collected for Mumbai on 2025-02-18. The dashboard shows INR 18,000; reconciliation says INR 12,000.');
+      await developer.action(bug.id, 'github-publish-pr', {}, 409);
+      await developer.action(bug.id, 'review', { approvalId: bug.approvals.at(-1).id, decision: 'Approved' });
+      await submitter.action(bug.id, 'github-publish-pr', {}, 403);
+      assert.equal(calls.length, 0);
+      bug = await developer.action(bug.id, 'github-publish-pr', {});
+      assert.equal(bug.resolution.github.url, 'https://github.com/example/credresolve/pull/22');
+      await developer.action(bug.id, 'github-publish-pr', {}, 409);
+      assert.equal(calls.filter((call) => call.method === 'POST' && call.path === '/pulls').length, 1);
+
+      let feature = await submitter.create({ scenario: 'productivity' });
+      feature = await submitter.reply(feature.id, 'Collections agents spend eight minutes manually retyping notes after every call. Outcome: reduce median after-call work from eight minutes to five minutes.');
+      feature = await reviewer.action(feature.id, 'review', { approvalId: feature.approvals.at(-1).id, decision: 'Approved' });
+      const ticketId = feature.tickets[0].id;
+      await reviewer.action(feature.id, 'github-publish-issue', { ticketId }, 403);
+      await developer.action(feature.id, 'github-publish-issue', { ticketId }, 502);
+      feature = await developer.action(feature.id, 'github-publish-issue', { ticketId });
+      assert.equal(issues.length, 1);
+      assert.equal(feature.tickets[0].github.number, 21);
+      issues[0].state = 'closed';
+      issues[0].state_reason = 'not_planned';
+      feature = await developer.action(feature.id, 'github-pull-status', { ticketId });
+      assert.equal(feature.tickets[0].status, 'Blocked');
+      issues[0].state_reason = 'completed';
+      feature = await developer.action(feature.id, 'github-pull-status', { ticketId });
+      assert.equal(feature.tickets[0].status, 'Done');
+      await developer.action(feature.id, 'ticket', { ticketId, status: 'In progress' });
+      feature = await developer.action(feature.id, 'github-push-status', { ticketId });
+      assert.equal(issues[0].state, 'open');
+      assert(feature.audit.some((event) => event.kind === 'integration' && event.data.ok));
+      assert(feature.audit.some((event) => event.kind === 'integration' && event.data.ok === false));
+    } finally { await connected.close(); }
+  });
+
+  await check('Connected evidence is read-only, role-gated and recorded on the request', async () => {
+    let reads = 0;
+    const evidence = { endpoint: 'https://example.test/observations', token: 'synthetic-contract-token', transport: async (url, options) => {
+      assert.equal(url.href, 'https://example.test/observations?component=invoicing&day=2025-02-18');
+      assert.equal(options.method, 'GET');
+      assert.equal(options.redirect, 'error');
+      assert.equal(options.headers.Authorization, 'Bearer synthetic-contract-token');
+      reads += 1;
+      return Response.json({ observations: [{ kind: 'log', reference: 'INV-41', summary: 'Approval task timed out.' }] });
+    } };
+    const connected = await open({ file: ':memory:', evidence });
+    try {
+      const submitter = new Client(connected.url);
+      const developer = new Client(connected.url);
+      await Promise.all([submitter.login('anika'), developer.login('rahul')]);
+      const request = await submitter.create({ message: 'Bulk invoice approval is very slow.' });
+      const scope = { component: 'invoicing', day: '2025-02-18' };
+      await submitter.action(request.id, 'inspect-external-evidence', scope, 403);
+      await developer.action(request.id, 'inspect-external-evidence', { ...scope, component: 'https://example.org' }, 400);
+      const attached = await developer.action(request.id, 'inspect-external-evidence', scope);
+      assert.equal(reads, 1);
+      assert.equal(attached.evidence.at(-1).tool, 'inspect_external_evidence');
+      assert.equal(toolsFor(attached, 'inspect_external_evidence').at(-1).data.result.observations[0].reference, 'INV-41');
+    } finally { await connected.close(); }
   });
 } finally {
   await app.close();

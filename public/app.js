@@ -29,6 +29,8 @@ const state = { session: null, requests: [], scenarios: [], detail: null, evalua
 const roleNames = { requester: 'Requester', engineer: 'Engineer', product: 'Product Manager', admin: 'Administrator', agent: 'Agent' };
 const stageNames = ['New', 'Gathering information', 'Classified', 'Investigating', 'Awaiting approval', 'In progress', 'Testing', 'Resolved', 'Escalated', 'Reopened'];
 const labels = { search_history: 'Search issue history', search_knowledge: 'Search organisation knowledge', inspect_logs: 'Inspect application logs', inspect_records: 'Inspect collection records', inspect_source: 'Inspect source and configuration', stage_candidate: 'Stage a sandbox candidate', run_tests: 'Run sandbox regression tests', preview_sandbox: 'Preview the approved sandbox result', generate_prd: 'Generate PRD', request_approval: 'Request approval', create_tickets: 'Create engineering tickets' };
+Object.assign(labels, { 'github-publish-pr': 'Publish GitHub draft pull request', 'github-publish-issue': 'Publish GitHub issue', 'github-push-status': 'Push issue status to GitHub', 'github-pull-status': 'Pull issue status from GitHub' });
+labels.inspect_external_evidence = 'Read connected application evidence';
 const sections = { problem: 'Problem statement', background: 'Background and context', users: 'Target users', painPoints: 'User pain points', solution: 'Proposed solution', alternatives: 'Alternatives considered', functional: 'Functional requirements', nonFunctional: 'Non-functional requirements', stories: 'User stories', acceptance: 'Acceptance criteria', edgeCases: 'Edge cases', dependencies: 'Dependencies', metrics: 'Success metrics', openQuestions: 'Open questions', decisions: 'Stakeholder decisions', sources: 'Source statements' };
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 const icon = (name, size = 18) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] || ''}</svg>`;
@@ -171,6 +173,7 @@ function toolResult(name, result) {
   if (name === 'run_tests') return `<dl class="evidence-stats"><div><dt>Original</dt><dd>₹${number(result.baselineTotal)}</dd></div><div><dt>Candidate</dt><dd>₹${number(result.candidateTotal)}</dd></div><div><dt>Reconciled</dt><dd>₹${number(result.reconciledTotal)}</dd></div></dl><div class="test-results">${result.checks.map((check) => `<div><span class="result-mark ${check.pass ? 'pass' : 'fail'}">${icon(check.pass ? 'check' : 'close', 14)}</span><span><strong>${esc(check.name)}</strong><small>Expected ₹${number(check.expected)} · Actual ₹${number(check.actual)}${check.applicable === false ? ' · No posted reversals in this scope' : ''}</small></span></div>`).join('')}</div>`;
   if (name === 'stage_candidate') return `<p>${esc(result.rationale)}</p>${pretty(result.diff)}`;
   if (name === 'preview_sandbox') return `<dl class="evidence-stats"><div><dt>Before</dt><dd>₹${number(result.before)}</dd></div><div><dt>After</dt><dd>₹${number(result.after)}</dd></div><div><dt>Reference</dt><dd>₹${number(result.reference)}</dd></div></dl>`;
+  if (name === 'inspect_external_evidence') return `<p>${esc(result.component)}${result.day ? ` · ${esc(result.day)}` : ''}</p>${result.observations.length ? `<div class="evidence-items">${result.observations.map((entry) => `<article><strong>${esc(entry.kind.toUpperCase())} · ${esc(entry.reference)}</strong><p>${esc(entry.summary)}</p></article>`).join('')}</div>` : '<p>The service returned no observations for this scope.</p>'}`;
   return pretty(result);
 }
 
@@ -178,8 +181,11 @@ function investigation(detail) {
   const hiddenFromEvidence = new Set(['generate_prd', 'request_approval', 'create_tickets']);
   const events = detail.audit.filter((entry) => entry.kind === 'tool' && entry.data.phase === 'finished' && !hiddenFromEvidence.has(entry.label));
   const outcome = detail.resolution;
-  return `<div class="tab-scroll"><div class="panel-heading"><h2>Investigation</h2><p>Tool results, test evidence, and proposed outcomes.</p></div>
-    ${outcome ? `<article class="artifact ${outcome.kind === 'handoff' ? 'handoff' : ''}"><div class="artifact-head"><span class="tile ${outcome.kind === 'handoff' ? 'red' : 'purple'}">${icon(outcome.kind === 'handoff' ? 'alert' : 'check', 19)}</span><div><h3>${esc(outcome.title)}</h3><p>${esc(outcome.summary)}</p></div></div>${outcome.reasons ? list(outcome.reasons) : ''}${outcome.diff ? pretty(outcome.diff) : ''}<p>${esc(outcome.recommendation || '')}</p>${outcome.confirmation ? `<p><strong>Validated by ${esc(outcome.confirmation.by)}</strong> · ${esc(outcome.confirmation.reason)}</p>` : ''}${detail.duplicateId ? `<a class="text-link" href="${detail.duplicateId.startsWith('HIST-') ? '#knowledge' : '#request/' + detail.duplicateId}">Open linked record ${icon('arrow', 15)}</a>` : ''}</article>` : ''}
+  const canPublish = state.session.github && ['engineer', 'admin'].includes(state.session.actor.role) && outcome?.preview && detail.validatedCandidate && detail.approvals.some((item) => item.status === 'Approved' && item.version === detail.validatedCandidate);
+  const github = outcome?.github ? `<a class="text-link" href="${esc(outcome.github.url)}" target="_blank" rel="noopener noreferrer">GitHub pull request #${outcome.github.number} ${icon('arrow', 15)}</a>` : canPublish ? button('Publish draft PR to GitHub', 'github-publish-pr', 'secondary small') : '';
+  const canRead = state.session.evidenceConnected && ['engineer', 'admin'].includes(state.session.actor.role) && detail.status !== 'Resolved';
+  return `<div class="tab-scroll"><div class="panel-heading"><h2>Investigation</h2><p>Tool results, test evidence, and proposed outcomes.</p>${canRead ? `<div class="inline-actions">${button('Fetch connected evidence', 'external-evidence', 'secondary small')}</div>` : ''}</div>
+    ${outcome ? `<article class="artifact ${outcome.kind === 'handoff' ? 'handoff' : ''}"><div class="artifact-head"><span class="tile ${outcome.kind === 'handoff' ? 'red' : 'purple'}">${icon(outcome.kind === 'handoff' ? 'alert' : 'check', 19)}</span><div><h3>${esc(outcome.title)}</h3><p>${esc(outcome.summary)}</p></div></div>${outcome.reasons ? list(outcome.reasons) : ''}${outcome.diff ? pretty(outcome.diff) : ''}<p>${esc(outcome.recommendation || '')}</p>${outcome.confirmation ? `<p><strong>Validated by ${esc(outcome.confirmation.by)}</strong> · ${esc(outcome.confirmation.reason)}</p>` : ''}${detail.duplicateId ? `<a class="text-link" href="${detail.duplicateId.startsWith('HIST-') ? '#knowledge' : '#request/' + detail.duplicateId}">Open linked record ${icon('arrow', 15)}</a>` : ''}${github}</article>` : ''}
     ${controls(detail)}${events.length ? `<h3 class="subheading">Execution evidence</h3><div class="event-list">${events.slice().reverse().map((entry) => `<details class="event" id="event-${entry.id}" ${entry.label === 'run_tests' ? 'open' : ''}><summary><span class="tile ${entry.data.ok ? 'violet' : 'red'} small-tile">${icon(entry.label === 'run_tests' ? 'test' : 'search', 16)}</span><span><strong>${esc(labels[entry.label] || entry.label)}</strong><small>Event ${entry.id} · ${time(entry.at)} · ${entry.data.durationMs} ms</small></span>${pill(entry.data.ok ? (entry.label === 'run_tests' && !entry.data.result.pass ? 'Tests failed' : 'Completed') : 'Failed')}</summary><div class="event-body">${entry.data.ok ? toolResult(entry.label, entry.data.result) : `<p>${esc(entry.data.error)}</p>`}</div></details>`).join('')}</div>` : '<div class="event empty"><p>Tool evidence appears as the agent investigates.</p></div>'}
   </div>`;
 }
@@ -193,7 +199,13 @@ function product(detail) {
 
 function tickets(detail) {
   const canEdit = ['engineer', 'admin'].includes(state.session.actor.role) && detail.status !== 'Resolved';
-  return `<div class="tab-scroll"><div class="panel-heading"><h2>Engineering tickets</h2><p>Track delivery, acceptance criteria, and blockers.</p></div>${controls(detail)}<div class="tickets-grid">${detail.tickets.slice().reverse().map((ticket) => `<article class="artifact"><div class="ticket-top"><span>${esc(ticket.id)} · PRD v${ticket.version}</span>${pill(ticket.status)}</div><h3>${esc(ticket.title)}</h3><p>${esc(ticket.description)}</p><h4>Acceptance criteria</h4>${list(ticket.acceptance)}<h4>Dependencies</h4>${list(ticket.dependencies)}${ticket.blocker ? `<p class="ticket-blocker"><strong>Blocker</strong> ${esc(ticket.blocker)}</p>` : ''}${canEdit && ticket.status !== 'Superseded' ? `<button class="button secondary small" type="button" data-action="ticket" data-id="${esc(ticket.id)}">Update status</button>` : ''}</article>`).join('')}</div></div>`;
+  return `<div class="tab-scroll"><div class="panel-heading"><h2>Engineering tickets</h2><p>Track delivery, acceptance criteria, and blockers.</p></div>${controls(detail)}<div class="tickets-grid">${detail.tickets.slice().reverse().map((ticket) => `<article class="artifact"><div class="ticket-top"><span>${esc(ticket.id)} · PRD v${ticket.version}</span>${pill(ticket.status)}</div><h3>${esc(ticket.title)}</h3><p>${esc(ticket.description)}</p><h4>Acceptance criteria</h4>${list(ticket.acceptance)}<h4>Dependencies</h4>${list(ticket.dependencies)}${ticket.blocker ? `<p class="ticket-blocker"><strong>Blocker</strong> ${esc(ticket.blocker)}</p>` : ''}<div class="inline-actions">${canEdit && ticket.status !== 'Superseded' ? `<button class="button secondary small" type="button" data-action="ticket" data-id="${esc(ticket.id)}">Update status</button>` : ''}${ticket.github ? `<a class="text-link" href="${esc(ticket.github.url)}" target="_blank" rel="noopener noreferrer">GitHub issue #${ticket.github.number} ${icon('arrow', 15)}</a>` : ''}${canEdit && ticket.status !== 'Superseded' && state.session.github ? githubTicketControls(ticket) : ''}</div></article>`).join('')}</div></div>`;
+}
+
+function githubTicketControls(ticket) {
+  const control = (action, label) => `<button type="button" class="button secondary small" data-action="${action}" data-id="${esc(ticket.id)}">${label}</button>`;
+  if (!ticket.github) return control('github-publish-issue', 'Publish to GitHub');
+  return control('github-pull-status', 'Pull GitHub status') + control('github-push-status', 'Push status to GitHub');
 }
 
 function audit(detail) {
@@ -252,6 +264,13 @@ function openDialog(title, markup, formId) {
 
 function confirmation(title, text, action, label, placeholder = 'Explain your decision…') {
   openDialog(title, `<p>${esc(text)}</p><label>Reason<textarea name="reason" maxlength="700" rows="3" placeholder="${esc(placeholder)}" required></textarea></label><footer>${button('Cancel', 'close')}<button class="button primary" type="submit" name="operation" value="${action}">${label}</button></footer>`, 'confirmation-form');
+}
+
+function confirmPublish(action, ticketId = '') {
+  const pr = action === 'github-publish-pr';
+  const message = pr ? 'Publishes the reviewed sandbox fixture and opens a draft pull request.' : 'Shares the ticket title, description, acceptance criteria, and dependencies with the repository.';
+  openDialog(pr ? 'Publish draft pull request' : 'Publish engineering ticket',
+    `<p>${esc(message)} Destination <strong>${esc(state.session.github.repository)}</strong>.</p><input type="hidden" name="action" value="${esc(action)}"><input type="hidden" name="ticketId" value="${esc(ticketId)}"><footer>${button('Cancel', 'close')}<button class="button primary" type="submit">Publish to GitHub</button></footer>`, 'github-form');
 }
 
 async function login(id, password) {
@@ -337,6 +356,11 @@ const interactions = {
   evidence: async ({ type, id }) => { const tab = type === 'message' ? 'conversation' : 'audit'; history.replaceState(null, '', `#request/${state.detail.id}/${tab}`); render(); highlight(type, id); },
   'follow-up': async () => { await requestAction('follow-up'); notify('Follow-up recorded in the conversation.'); },
   retry: () => requestAction('retry'),
+  'github-publish-pr': () => confirmPublish('github-publish-pr'),
+  'github-publish-issue': ({ id }) => confirmPublish('github-publish-issue', id),
+  'github-pull-status': async ({ id }) => { await requestAction('github-pull-status', { ticketId: id }); notify('GitHub status synced.'); },
+  'github-push-status': async ({ id }) => { await requestAction('github-push-status', { ticketId: id }); notify('Status sent to GitHub.'); },
+  'external-evidence': () => openDialog('Fetch connected evidence', `<p>Fetch read-only observations from the configured evidence service. Results are visible to people with access to this request.</p><label>Service identifier<input name="component" maxlength="60" required placeholder="collections-dashboard"></label><label>Date <span class="muted">(optional)</span><input type="date" name="day" value="${esc(state.detail.facts.day?.value || '')}"></label><footer>${button('Cancel', 'close')}<button type="submit" class="button primary">Fetch evidence</button></footer>`, 'evidence-form'),
   approve: () => {
     const approval = state.detail.approvals.find((item) => item.status === 'Pending');
     openDialog('Approve request', `<p>${approval.kind === 'prd' ? 'Approval creates engineering tickets for this PRD version.' : 'Approval sends the scoped sandbox outcome to the requester for validation.'}</p><label>Review note <span class="muted">(optional)</span><textarea name="reason" maxlength="700" rows="3"></textarea></label><footer>${button('Cancel', 'close')}<button class="button primary" type="submit" value="approve">Approve</button></footer>`, 'confirmation-form');
@@ -381,6 +405,14 @@ document.addEventListener('submit', async (event) => {
     }
     if (form.id === 'conflict-form') await requestAction('resolve-conflict', data);
     if (form.id === 'ticket-form') await requestAction('ticket', data);
+    if (form.id === 'github-form') {
+      await requestAction(data.action, { ticketId: data.ticketId });
+      notify('GitHub artifact linked.');
+    }
+    if (form.id === 'evidence-form') {
+      await requestAction('inspect-external-evidence', data);
+      notify('Evidence attached.');
+    }
     if (form.id === 'confirmation-form') {
       const action = submitter?.value;
       const approval = state.detail.approvals.find((item) => item.status === 'Pending');

@@ -469,8 +469,84 @@ export function createAgent(store, providerFactory) {
     note(state, `Follow-up for ${state.owner}: ${state.pending.join(' · ')}${state.blockers.length ? `. Blockers: ${state.blockers.join(' · ')}` : ''}`);
   }
 
+  async function githubAction(state, actor, action, data, github) {
+    ensureIdle(state);
+    tools.requireRole(actor, ['engineer', 'admin']);
+    if (!github) throw error('GitHub integration needs repository credentials.', 503);
+    const publishPr = action === 'github-publish-pr';
+    const ticket = state.tickets.find((item) => item.id === data.ticketId && item.status !== 'Superseded');
+    if (publishPr) {
+      const approved = state.approvals.some((item) => item.kind === 'sandbox' && item.status === 'Approved' && item.version === state.validatedCandidate);
+      if (!approved || state.candidate?.id !== 'settled-only' || !state.resolution?.preview || hasConflict(state)) throw error('A passing sandbox candidate and engineering approval are required.');
+      if (state.resolution.github) throw error('The current candidate already has a linked pull request.');
+    } else {
+      if (!ticket || hasConflict(state) || state.status === 'Resolved') throw error('Select an active ticket on an open request.');
+      if (action === 'github-publish-issue' && ticket.github) throw error('This ticket already has a linked GitHub issue.');
+      if (action !== 'github-publish-issue' && !ticket.github) throw error('Publish this ticket to GitHub before syncing it.');
+    }
+    busy.add(state.id);
+    const context = { repository: github.repository, ticketId: ticket?.id };
+    const githubTicket = ticket ? { ...ticket, requestId: state.id } : null;
+    try {
+      store.event(state.id, 'integration', action, actor.id, { phase: 'started', ...context });
+      let remote;
+      if (publishPr) remote = await github.publishProposal(state);
+      else if (action === 'github-publish-issue') remote = await github.publishIssue(githubTicket);
+      else if (action === 'github-push-status') remote = await github.updateIssue(githubTicket);
+      else if (action === 'github-pull-status') remote = await github.readIssue(githubTicket);
+      else throw error('Unknown GitHub action.', 404);
+
+      store.transaction(() => {
+        if (publishPr) {
+          state.resolution.github = remote;
+        } else {
+          ticket.github = remote;
+          if (action === 'github-pull-status') {
+            const completed = remote.state === 'closed' && !['not_planned', 'duplicate'].includes(remote.stateReason);
+            const synced = completed ? 'Done' : remote.state === 'closed' ? 'Blocked' : ticket.status === 'Done' ? 'To do' : ticket.status;
+            const reason = synced === 'Blocked' ? 'GitHub closed the issue without marking the work complete.' : 'GitHub issue status synced';
+            if (synced !== ticket.status || (synced === 'Blocked' && ticket.blocker !== reason && remote.state === 'closed')) updateTicket(state, actor, { ticketId: ticket.id, status: synced, reason });
+          }
+        }
+        store.event(state.id, 'integration', action, actor.id, { phase: 'finished', ok: true, ...context, remote });
+        store.save(state);
+      });
+    } catch (failure) {
+      store.event(state.id, 'integration', action, actor.id, { phase: 'finished', ok: false, ...context, error: failure.message });
+      throw failure;
+    } finally {
+      busy.delete(state.id);
+    }
+  }
+
+  async function externalEvidence(state, actor, { component, day }, gateway) {
+    ensureIdle(state);
+    tools.requireRole(actor, ['engineer', 'admin']);
+    if (!gateway) throw error('Configure the evidence endpoint before fetching external evidence.', 503);
+    if (state.status === 'Resolved') throw error('Reopen this request to attach more evidence.');
+    busy.add(state.id);
+    const tool = 'inspect_external_evidence';
+    const start = performance.now();
+    try {
+      store.event(state.id, 'tool', tool, actor.id, { phase: 'started', args: { component, day } });
+      const result = await gateway.inspect(component, day);
+      store.transaction(() => {
+        const id = store.event(state.id, 'tool', tool, actor.id, { phase: 'finished', ok: true, result, durationMs: Math.round(performance.now() - start) });
+        state.evidence.push({ id, tool });
+        if (state.resolution?.kind === 'handoff') state.resolution.evidence.push(id);
+        note(state, `I attached ${result.observations.length} observations for ${result.component} from the connected evidence service. Review the references in the investigation.`);
+        store.save(state);
+      });
+    } catch (failure) {
+      store.event(state.id, 'tool', tool, actor.id, { phase: 'finished', ok: false, error: failure.message, durationMs: Math.round(performance.now() - start) });
+      throw failure;
+    } finally {
+      busy.delete(state.id);
+    }
+  }
+
   return {
-    submit, resolveConflict,
+    submit, resolveConflict, githubAction, externalEvidence,
     start(actor, title, scenario, message) {
       const state = store.transaction(() => {
         const created = store.create(actor, title, scenario);

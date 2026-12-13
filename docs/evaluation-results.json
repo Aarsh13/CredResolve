@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-13T08:15:16.154Z",
+  "generatedAt": "2026-12-13T08:45:07.111Z",
   "mode": "Deterministic demo rules · OpenAI contract mocked",
-  "total": 16,
-  "passed": 16,
+  "total": 18,
+  "passed": 18,
   "cases": [
     {
       "name": "Database health and request visibility",
@@ -67,6 +67,14 @@
     {
       "name": "Provider failure discloses fallback and a saved interrupted turn can retry",
       "pass": true
+    },
+    {
+      "name": "GitHub publishing and status sync enforce approvals and recover an interrupted issue response",
+      "pass": true
+    },
+    {
+      "name": "Connected evidence is read-only, role-gated and recorded on the request",
+      "pass": true
     }
   ],
   "metrics": {
@@ -87,9 +95,9 @@
     "tools": {
       "label": "Tool execution success",
       "percent": 96,
-      "numerator": 64,
-      "denominator": 67,
-      "detail": "64/67 successful tool calls"
+      "numerator": 82,
+      "denominator": 85,
+      "detail": "82/85 successful tool calls"
     },
     "clarification": {
       "label": "Unnecessary clarification",
