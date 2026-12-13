@@ -1,0 +1,116 @@
+{
+  "generatedAt": "2026-12-13T08:15:16.154Z",
+  "mode": "Deterministic demo rules · OpenAI contract mocked",
+  "total": 16,
+  "passed": 16,
+  "cases": [
+    {
+      "name": "Database health and request visibility",
+      "pass": true
+    },
+    {
+      "name": "Ambiguous bug asks for context and retains partial answers",
+      "pass": true
+    },
+    {
+      "name": "Dashboard evidence, tool selection, and real passing SQL tests",
+      "pass": true
+    },
+    {
+      "name": "Sandbox approval gate, requester validation, and closure",
+      "pass": true
+    },
+    {
+      "name": "Ambiguous product request challenges AI and drafts a complete PRD",
+      "pass": true
+    },
+    {
+      "name": "PRD permission boundary, ticket blockers, follow-up and unmet outcome",
+      "pass": true
+    },
+    {
+      "name": "After-hours bug reclassifies using current policy, config and logs",
+      "pass": true
+    },
+    {
+      "name": "Stakeholder conflict preserves both statements and prior PRD",
+      "pass": true
+    },
+    {
+      "name": "Failed bug candidate revises hypothesis and escalates without approval",
+      "pass": true
+    },
+    {
+      "name": "Historical duplicate links to an evidence-backed source",
+      "pass": true
+    },
+    {
+      "name": "Overdue stakeholder follow-up is sent once per pending action",
+      "pass": true
+    },
+    {
+      "name": "Unseen enhancement and unknown sandbox scope take distinct routes",
+      "pass": true
+    },
+    {
+      "name": "SQLite persistence survives application restart",
+      "pass": true
+    },
+    {
+      "name": "Shared mode requires configured credentials and rejects demo sessions",
+      "pass": true
+    },
+    {
+      "name": "OpenAI structured planning contract filters unauthorized tool names",
+      "pass": true
+    },
+    {
+      "name": "Provider failure discloses fallback and a saved interrupted turn can retry",
+      "pass": true
+    }
+  ],
+  "metrics": {
+    "classification": {
+      "label": "Classification accuracy",
+      "percent": 100,
+      "numerator": 8,
+      "denominator": 8,
+      "detail": "8/8 labeled decisions"
+    },
+    "requirements": {
+      "label": "Requirements completeness",
+      "percent": 100,
+      "numerator": 28,
+      "denominator": 28,
+      "detail": "28/28 required PRD sections"
+    },
+    "tools": {
+      "label": "Tool execution success",
+      "percent": 96,
+      "numerator": 64,
+      "denominator": 67,
+      "detail": "64/67 successful tool calls"
+    },
+    "clarification": {
+      "label": "Unnecessary clarification",
+      "percent": 0,
+      "numerator": 0,
+      "denominator": 2,
+      "detail": "0/2 questions repeated for known fields"
+    },
+    "candidate": {
+      "label": "Sandbox resolution success",
+      "percent": 50,
+      "numerator": 1,
+      "denominator": 2,
+      "detail": "1/2 candidates passed regression checks"
+    },
+    "escalation": {
+      "label": "Escalation rate",
+      "percent": 20,
+      "numerator": 1,
+      "denominator": 5,
+      "detail": "1/5 primary demo scenarios escalated"
+    }
+  }
+}
