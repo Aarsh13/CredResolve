@@ -1,0 +1,12 @@
+{
+  "name": "credresolve",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.17.0" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning src/server.mjs",
+    "eval": "node --disable-warning=ExperimentalWarning scripts/evaluate.mjs",
+    "test": "npm run eval -- --no-write"
+  }
+}
