@@ -38,10 +38,12 @@ function collectFacts(text, previousNeeds, area, category) {
 
   if (area === 'dialer') {
     const queue = text.match(/\b((?:outbound\s+)?collections?|support|sales|servicing)\s+queue\b|\bqueue\s*(?:is|:|=)\s*([\w-]+)/i);
-    const time = text.match(/\b(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*(?:am|pm|IST|Asia\/Kolkata))?\b|\b\d{1,2}\s*(?:am|pm)\b/i);
+    const time = [...text.matchAll(/\b(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*(?:am|pm|IST|Asia\/Kolkata))?\b|\b\d{1,2}\s*(?:am|pm)\b/gi)]
+      .find((match) => !/\b(?:after|before|from|until)\s*$/i.test(text.slice(Math.max(0, match.index - 10), match.index)));
     if (queue) add('queue', queue[1] || queue[2], queue[0]);
     if (time) add('localTime', time[0]);
-    if (!facts.actual && /\b(block(?:s|ed)?|not allowing|cannot call)\b/i.test(text)) add('actual', text);
+    const blocked = text.match(/\b(block(?:s|ed)?|not allowing|cannot call)\b/i);
+    if (!facts.actual && blocked) add('actual', 'Outbound call blocked', text);
   }
 
   const clauses = text.split(/(?<=[.!?])\s+|;\s*|\n+/);
@@ -72,14 +74,14 @@ function inferArea(text) {
   if (/\b(after[- ]call|agent productivity|disposition|call notes|wrap[- ]up)\b/i.test(text)) return 'productivity';
   if (/\b(call(?:s|ing)? customers?|dialer|calling hours|collections queue|after 7\s*pm)\b/i.test(text)) return 'dialer';
   if (/\b(download|export|csv|xlsx)\b/i.test(text)) return 'exports';
-  if (/\b(collection (?:dashboard|totals?)|net collect(?:ed|ions)|reconciliation)\b/i.test(text)) return 'collections';
+  if (/\b(collection (?:dashboard|totals?|numbers?)|net collect(?:ed|ions)|reconciliation)\b/i.test(text)) return 'collections';
   return 'general';
 }
 
 function inferCategory(text, previous) {
-  if (has(text, /\b(add|build|introduce|new feature|need (?:an? option|ai|a .* download)|should be able to)\b/i)) return ['New feature', 0.81, 'The request describes a capability or outcome the requester wants introduced.'];
+  if (has(text, /\b(add|build|introduce|new feature|need (?:an? option|ai|a .* download)|option to download|should be able to)\b/i)) return ['New feature', 0.81, 'The request describes a capability or outcome the requester wants introduced.'];
   if (has(text, /\b(enhanc\w+|improv\w+|faster|more efficient|optimize|existing .* should)\b/i)) return ['Enhancement', 0.78, 'The request asks to improve an existing workflow or capability.'];
-  if (has(text, /\b(incorrect|wrong|broken|not working|missing|not allowing|not receiving|fix|crash\w*|fails?|error|stuck|doesn.t work)\b/i)) return ['Bug', 0.72, 'The requester reports an unexpected result. The underlying cause remains provisional.'];
+  if (has(text, /\b(incorrect|wrong|broken|not working|not matching|too slow|very slow|missing|not allowing|not receiving|fix|crash\w*|fails?|error|stuck|doesn.t work)\b/i)) return ['Bug', 0.72, 'The requester reports an unexpected result. The underlying cause remains provisional.'];
   if (has(text, /\b(configuration|permission|setting|policy|operational)\b/i)) return ['Configuration / operational issue', 0.75, 'The report describes a configuration, permissions, or operational policy question.'];
   return previous?.category ? [previous.category, previous.confidence, previous.reason] : [null, 0.35, 'The request does not give enough context for a reliable classification.'];
 }
@@ -95,8 +97,11 @@ function needed(category, area, facts) {
 }
 
 export function rulePlan({ state, latest, messages }) {
-  const area = inferArea(state.title) === 'general' ? inferArea(messages.filter((message) => message.role !== 'agent').map((message) => message.body).join('\n')) : inferArea(state.title);
-  let [category, confidence, reason] = inferCategory(state.title, state.classification);
+  const humanMessages = messages.filter((message) => message.role !== 'agent');
+  const initialText = `${state.title}\n${humanMessages[0]?.body || ''}`;
+  const initialArea = inferArea(initialText);
+  const area = initialArea === 'general' ? inferArea(humanMessages.map((message) => message.body).join('\n')) : initialArea;
+  let [category, confidence, reason] = inferCategory(initialText, state.classification);
   if (/\b(?:correction|actually|to clarify)\b/i.test(latest.body)) [category, confidence, reason] = inferCategory(latest.body, { category, confidence, reason });
   const oldNeeds = state.classification?.missing?.map((item) => item.field) || [];
   const facts = collectFacts(latest.body, oldNeeds, area, category);

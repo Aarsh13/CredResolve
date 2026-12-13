@@ -7,7 +7,7 @@ import { applicationLogs, knowledge, payments, reconciliation } from './fixtures
 export const now = () => new Date().toISOString();
 const parse = (value) => JSON.parse(value);
 
-export function openStore(file) {
+export function openStore(file, { followUpMs = 86400000 } = {}) {
   if (file !== ':memory:') mkdirSync(dirname(resolve(file)), { recursive: true });
   const db = new DatabaseSync(file, { enableForeignKeyConstraints: true });
   db.exec(`
@@ -32,6 +32,8 @@ export function openStore(file) {
     get: db.prepare('SELECT state FROM requests WHERE id = ?'),
     list: db.prepare('SELECT state FROM requests ORDER BY updated DESC'),
     listOwn: db.prepare('SELECT state FROM requests WHERE creator = ? ORDER BY updated DESC'),
+    due: db.prepare(`SELECT state FROM requests WHERE json_extract(state, '$.followUp.dueAt') <= ?
+      AND json_extract(state, '$.followUp.sentAt') IS NULL AND json_extract(state, '$.pendingTurn') IS NULL`),
     message: db.prepare('INSERT INTO messages (request_id, actor, name, role, body, at) VALUES (?, ?, ?, ?, ?, ?)'),
     messages: db.prepare('SELECT * FROM messages WHERE request_id = ? ORDER BY id'),
     addEvent: db.prepare('INSERT INTO audit (request_id, kind, label, actor, data, at) VALUES (?, ?, ?, ?, ?, ?)'),
@@ -69,13 +71,15 @@ export function openStore(file) {
         id: randomUUID(), creator: actor.id, creatorName: actor.name, title, scenario, created: now(), updated: now(),
         status: 'New', owner: 'CredResolve Agent', classification: null, facts: {}, conflicts: [], evidence: [],
         pending: [], blockers: [], prds: [], approvals: [], tickets: [], resolution: null, duplicateId: null,
-        pendingTurn: null, agentMode: null, candidate: null, validatedCandidate: null,
+        pendingTurn: null, agentMode: null, candidate: null, validatedCandidate: null, followUp: null,
       };
       statements.insert.run(state.id, state.creator, state.updated, JSON.stringify(state));
       return state;
     },
     save(state) {
       state.updated = now();
+      const waitingOn = state.pending.length ? JSON.stringify([state.owner, state.pending]) : null;
+      if (waitingOn !== (state.followUp?.waitingOn || null)) state.followUp = waitingOn ? { waitingOn, dueAt: Date.now() + followUpMs, sentAt: null } : null;
       statements.save.run(state.updated, JSON.stringify(state), state.id);
     },
     get(id) {
@@ -86,6 +90,7 @@ export function openStore(file) {
       const rows = actor.role === 'requester' ? statements.listOwn.all(actor.id) : statements.list.all();
       return rows.map((row) => parse(row.state));
     },
+    due: (time) => statements.due.all(time).map((row) => parse(row.state)),
     message(id, actor, body) {
       return Number(statements.message.run(id, actor.id, actor.name, actor.role, body, now()).lastInsertRowid);
     },

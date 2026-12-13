@@ -48,11 +48,14 @@ async function readBody(request) {
   }
 }
 
-export function createApp({ file = 'data/credresolve.sqlite', demo = true, configuredUsers, secure = false, key, model, transport } = {}) {
-  const store = openStore(file);
+export function createApp({ file = 'data/credresolve.sqlite', demo = true, configuredUsers, secure = false, key, model, transport, followUpMs } = {}) {
+  const store = openStore(file, { followUpMs });
   const auth = createAuth(store.db, { demo, configuredUsers, secure });
   const provider = createProvider({ key, model, transport });
   const agent = createAgent(store, (onCall) => createProvider({ key, model, onCall, transport }));
+  const reminders = setInterval(() => {
+    try { agent.followUpDue(); } catch (failure) { process.stderr.write(`Follow-up processing failed: ${failure.message}\n`); }
+  }, 60000).unref();
   const loginAttempts = new Map();
 
   function track(request, success = false) {
@@ -83,6 +86,8 @@ export function createApp({ file = 'data/credresolve.sqlite', demo = true, confi
       const method = request.method;
       const url = new URL(request.url, 'http://localhost');
       const path = url.pathname;
+      const authority = URL.parse(`http://${request.headers.host || ''}`);
+      if (demo && (!authority || !loopback.has(authority.hostname.replace(/^\[|\]$/g, '')))) throw problem(403, 'The demo workspace is available on a loopback address only.');
       if (method === 'GET' && Object.hasOwn(webFiles, path)) {
         const [relative, type] = webFiles[path];
         const body = await readFile(new URL(relative, import.meta.url));
@@ -95,7 +100,7 @@ export function createApp({ file = 'data/credresolve.sqlite', demo = true, confi
         return json(response, 200, { status: 'ok', database: database === 1 });
       }
       if (!path.startsWith('/api/')) throw problem(404, 'Page not found.');
-      if (method === 'POST' && request.headers.origin && new URL(request.headers.origin).host !== request.headers.host) throw problem(403, 'This action must originate from the same site.');
+      if (method === 'POST' && request.headers.origin && URL.parse(request.headers.origin)?.host !== authority?.host) throw problem(403, 'This action must originate from the same site.');
       const actor = auth.actor(request);
       if (method === 'GET' && path === '/api/session') return json(response, 200, { actor, demo, users: auth.users, provider: { mode: provider.mode, model: provider.model } });
       if (method === 'POST' && path === '/api/login') {
@@ -136,11 +141,11 @@ export function createApp({ file = 'data/credresolve.sqlite', demo = true, confi
       const route = path.match(/^\/api\/requests\/([a-f0-9-]{36})(?:\/([a-z-]+))?$/);
       if (!route) throw problem(404, 'Page not found.');
       const [, id, action] = route;
+      const body = method === 'POST' && action ? await readBody(request) : null;
       const state = store.get(id);
       if (!state || (actor.role === 'requester' && state.creator !== actor.id)) throw problem(404, 'Request not found.');
       if (method === 'GET' && !action) return json(response, 200, detail(state));
       if (method !== 'POST' || !action) throw problem(404, 'Page not found.');
-      const body = await readBody(request);
       if (action === 'message') {
         const message = textField(body, 'message');
         if (state.pendingTurn || agent.busy(state.id)) throw problem(409, 'The agent is still processing a saved message.');
@@ -163,7 +168,8 @@ export function createApp({ file = 'data/credresolve.sqlite', demo = true, confi
     }
   });
 
-  return { server, store, async close() {
+  return { server, store, runDueFollowUps: agent.followUpDue, async close() {
+    clearInterval(reminders);
     await new Promise((resolve) => server.close(resolve));
     await Promise.allSettled(jobs);
     store.db.close();
@@ -174,8 +180,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
   const demo = process.env.DEMO_MODE ? process.env.DEMO_MODE === 'true' : loopback.has(host);
+  const followUpHours = Number(process.env.FOLLOW_UP_HOURS || 24);
+  if (!Number.isFinite(followUpHours) || followUpHours <= 0) throw new Error('FOLLOW_UP_HOURS must be a positive number.');
   if (demo && !loopback.has(host)) throw new Error('The demonstration role switcher requires a loopback host.');
-  const app = createApp({ file: process.env.DATABASE_PATH, demo, configuredUsers: process.env.CREDRESOLVE_USERS, secure: process.env.COOKIE_SECURE === 'true', key: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL });
+  const app = createApp({ file: process.env.DATABASE_PATH, demo, configuredUsers: process.env.CREDRESOLVE_USERS, secure: process.env.COOKIE_SECURE === 'true', key: process.env.OPENAI_API_KEY, model: process.env.OPENAI_MODEL, followUpMs: followUpHours * 3600000 });
   app.server.listen(port, host, () => {
     const address = app.server.address();
     process.stdout.write(`CredResolve running at http://${host.includes(':') ? `[${host}]` : host}:${address.port} (${process.env.OPENAI_API_KEY ? 'OpenAI' : 'deterministic demo rules'})\n`);

@@ -1,4 +1,4 @@
-import { inspectCollection, inspectSource, sandboxScope, stageCandidate, testCandidate } from './sandbox.mjs';
+import { inspectCollection, inspectSource, previewCandidate, sandboxScope, stageCandidate, testCandidate } from './sandbox.mjs';
 
 const stopWords = new Set('a an and are as at be been by can could did do does for from has have how i in into is it me my need of on or our please so that the them they this to was we were what when where who why will with would you your'.split(' '));
 
@@ -67,6 +67,13 @@ export function createTools(store) {
     run_tests(state) {
       if (!state.candidate) throw new Error('No sandbox candidate is staged.');
       return testCandidate(db, state.candidate);
+    },
+    preview_sandbox(state, actor) {
+      requireRole(actor, ['engineer', 'admin']);
+      if (!state.validatedCandidate || !state.approvals.some((item) => item.kind === 'sandbox' && item.version === state.validatedCandidate && item.status === 'Approved')) {
+        throw new Error('The current candidate needs passing tests and engineer approval.');
+      }
+      return previewCandidate(db, state.candidate);
     },
     generate_prd(state, _actor, { document }) {
       if (!['New feature', 'Enhancement'].includes(state.classification?.category) || state.conflicts.some((item) => !item.resolved)) throw new Error('A product classification and reconciled requirements are required.');

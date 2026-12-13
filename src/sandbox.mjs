@@ -1,3 +1,5 @@
+import dialerConfig from '../sandbox/dialer-config.json' with { type: 'json' };
+
 export const sandboxBranches = ['Mumbai', 'Pune'];
 
 const baseline = `SELECT COALESCE(SUM(amount), 0) AS total
@@ -22,7 +24,7 @@ export function inspectCollection(db, scope) {
 
 export function inspectSource(area) {
   if (area === 'dialer') {
-    return { path: 'sandbox/dialer-config.json', source: { queue: 'collections', timezone: 'customer-local', openInclusive: '09:00', closeExclusive: '19:00', overrides: [], policy: 'OPS-17', revision: '4' } };
+    return { path: 'sandbox/dialer-config.json', source: dialerConfig };
   }
   return { path: 'src/sandbox.mjs', source: baseline, finding: 'The current query has no payment-status filter.' };
 }
@@ -55,4 +57,9 @@ export function testCandidate(db, candidate) {
     { name: 'Candidate stays inside the request’s scope', expected: expectedOther, actual: routedTotal(otherScope), pass: routedTotal(otherScope) === expectedOther },
   ];
   return { scope, baselineTotal: result.dashboardTotal, candidateTotal: total, reconciledTotal: result.reconciledTotal, checks, pass: checks.every((check) => check.pass), reversals };
+}
+
+export function previewCandidate(db, candidate) {
+  const original = inspectCollection(db, candidate.scope);
+  return { scope: candidate.scope, before: original.dashboardTotal, after: db.prepare(settledOnly).get(candidate.scope.branch, candidate.scope.day).total, reference: original.reconciledTotal, currency: 'INR' };
 }

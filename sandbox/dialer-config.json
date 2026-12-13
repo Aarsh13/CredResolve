@@ -1,0 +1,9 @@
+{
+  "queue": "collections",
+  "timezone": "customer-local",
+  "openInclusive": "09:00",
+  "closeExclusive": "19:00",
+  "overrides": [],
+  "policy": "OPS-17",
+  "revision": "4"
+}

@@ -11,11 +11,28 @@ const money = (value) => `₹${new Intl.NumberFormat('en-IN').format(value)}`;
 const error = (message, status = 409) => Object.assign(new Error(message), { status });
 const hasConflict = (state) => state.conflicts.some((item) => !item.resolved);
 
+function clarificationQuestions(area, missing) {
+  if (area !== 'collections') return missing.map((item) => item.question);
+  const remaining = new Map(missing.map((item) => [item.field, item.question]));
+  const questions = [];
+  if (['metric', 'branch', 'day'].every((field) => remaining.has(field))) {
+    questions.push('Which collection metric is wrong, and which branch and posting date did you select?');
+    for (const field of ['metric', 'branch', 'day']) remaining.delete(field);
+  }
+  if (remaining.has('actual') && remaining.has('expected')) {
+    questions.push('What total did the dashboard show, and what total did your reconciliation report?');
+    remaining.delete('actual');
+    remaining.delete('expected');
+  }
+  return questions.concat([...remaining.values()]);
+}
+
 export function createAgent(store, providerFactory) {
   const tools = createTools(store);
   const busy = new Set();
 
   function transition(state, status, actor = agentUser) {
+    if (state.classification && state.pending.length) state.classification.next = state.pending[0];
     if (state.status === status) return;
     store.event(state.id, 'status', `${state.status} → ${status}`, actor.id, { from: state.status, to: status });
     state.status = status;
@@ -134,6 +151,7 @@ export function createAgent(store, providerFactory) {
     if (!/\b(net collect(?:ed|ions?)|collection total)\b/i.test(state.facts.metric.value)) return escalate(state, 'The sandbox reproduces net collection totals. The reported metric uses a different definition.', ['Metric mismatch'], evidence, 'Identify the calculation and reconciliation source for the exact reported metric.');
 
     const { scope, rows, dashboardTotal, reconciledTotal } = records;
+    classify(state, { category: 'Bug', confidence: 0.97, reason: 'The dashboard query and independent reconciliation disagree for the reported scope.', supportingEvidence: evidence.map((id) => ({ type: 'audit', id })), missing: [], next: 'Test a scoped status filter in the sandbox.' });
     event(state, 'decision', 'Root-cause hypothesis', { hypothesis: 'The baseline query includes pending and failed amounts', scope, evidence });
     if (!state.candidate) {
       const staged = tools.run('stage_candidate', state, actor, { records });
@@ -154,7 +172,7 @@ export function createAgent(store, providerFactory) {
     }
     state.validatedCandidate = `${state.candidate.id}@${test.event}`;
     state.resolution = { kind: 'proposal', title: 'Local pull request proposal',
-      summary: `For ${scope.branch} on ${scope.day}, ${dashboardTotal === reconciledTotal ? 'the values matched' : `the dashboard included pending and failed rows and returned ${money(dashboardTotal)} instead of ${money(reconciledTotal)}`}. The scoped candidate produced ${money(test.result.candidateTotal)}.`,
+      summary: `For ${scope.branch} on ${scope.day}, the dashboard included pending and failed rows and returned ${money(dashboardTotal)} instead of ${money(reconciledTotal)}. The scoped candidate produced ${money(test.result.candidateTotal)}.`,
       scope, evidence, tests: test.result.checks, diff: state.candidate.diff,
       recommendation: 'Review the scoped sandbox candidate. A broad rollout would require reversal and cross-branch coverage.',
     };
@@ -223,11 +241,11 @@ export function createAgent(store, providerFactory) {
       const missing = plan.missing.length ? plan.missing : [{ field: 'problem', question: 'What was happening, and what result were you hoping for?' }];
       state.classification.missing = missing;
       state.owner = state.creatorName;
-      state.pending = missing.map((item) => item.question);
+      state.pending = clarificationQuestions(plan.area, missing);
       state.blockers = [];
       transition(state, 'Gathering information');
       const lead = plan.area === 'productivity' && !state.prds.length ? 'Let’s pin down the workflow before choosing a solution. A simpler process or template may solve the same problem.' : '';
-      return { reply: [lead, ...missing.map((item) => item.question)].filter(Boolean).join('\n\n') };
+      return { reply: [lead, ...state.pending].filter(Boolean).join('\n\n') };
     }
     state.pending = [];
     state.blockers = [];
@@ -375,6 +393,10 @@ export function createAgent(store, providerFactory) {
       state.resolution = null;
       note(state, `${actor.name} approved PRD v${approval.version}. ${result.result.length} local engineering tickets are ready. I’ll track blockers and request validation when both are complete.`);
     } else {
+      const preview = tools.run('preview_sandbox', state, actor, {});
+      if (!preview.ok) throw error(preview.error);
+      state.resolution.preview = preview.result;
+      state.resolution.evidence.push(preview.event);
       state.pending = ['Requester validation of the sandbox result'];
       state.owner = state.creatorName;
       note(state, `${actor.name} approved the sandbox proposal. Please validate the scoped result against your original report.`);
@@ -440,6 +462,13 @@ export function createAgent(store, providerFactory) {
     note(state, `${actor.name} reopened this request. ${reason}`);
   }
 
+  function followUp(state, actor, automatic = false) {
+    if (!state.pending.length) throw error('There are no pending actions to follow up on.');
+    store.event(state.id, 'follow-up', automatic ? 'Automatic in-app follow-up' : 'In-app follow-up recorded', actor.id, { owner: state.owner, pending: state.pending, blockers: state.blockers });
+    if (state.followUp) state.followUp.sentAt = now();
+    note(state, `Follow-up for ${state.owner}: ${state.pending.join(' · ')}${state.blockers.length ? `. Blockers: ${state.blockers.join(' · ')}` : ''}`);
+  }
+
   return {
     submit, resolveConflict,
     start(actor, title, scenario, message) {
@@ -456,6 +485,15 @@ export function createAgent(store, providerFactory) {
       await runTurn(state, state.pendingTurn.actor);
     },
     busy: (id) => busy.has(id),
+    followUpDue(time = Date.now()) {
+      store.transaction(() => {
+        for (const state of store.due(time)) {
+          if (busy.has(state.id)) continue;
+          followUp(state, agentUser, true);
+          store.save(state);
+        }
+      });
+    },
     action(state, actor, action, body) {
       ensureIdle(state);
       store.transaction(() => {
@@ -467,11 +505,7 @@ export function createAgent(store, providerFactory) {
             if (!['Resolved', 'Escalated', 'In progress', 'Awaiting approval'].includes(state.status)) throw error('This request is already open for input.');
             reopen(state, actor, body.reason);
             break;
-          case 'follow-up':
-            if (!state.pending.length) throw error('There are no pending actions to follow up on.');
-            store.event(state.id, 'follow-up', 'In-app follow-up recorded', actor.id, { owner: state.owner, pending: state.pending, blockers: state.blockers });
-            note(state, `Follow-up for ${state.owner}: ${state.pending.join(' · ')}${state.blockers.length ? `. Blockers: ${state.blockers.join(' · ')}` : ''}`);
-            break;
+          case 'follow-up': followUp(state, actor); break;
           default: throw error('Unknown action.', 404);
         }
         store.save(state);

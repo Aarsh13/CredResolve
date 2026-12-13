@@ -24,10 +24,11 @@ export function createAuth(db, { demo, configuredUsers, secure }) {
   const remove = db.prepare('DELETE FROM sessions WHERE id = ?');
   const prune = db.prepare('DELETE FROM sessions WHERE expires <= ?');
   const emptyHash = digest(randomBytes(32));
+  const tokenDigest = (token) => digest(demo ? `demo:${token}` : `account:${token}`).toString('hex');
 
   function sessionId(request) {
     const token = request.headers.cookie?.match(/(?:^|;\s*)cred_session=([a-f0-9]{64})(?:;|$)/)?.[1];
-    return token ? digest(token).toString('hex') : null;
+    return token ? tokenDigest(token) : null;
   }
 
   function cookie(value, age) {
@@ -49,7 +50,7 @@ export function createAuth(db, { demo, configuredUsers, secure }) {
       if (previous) remove.run(previous);
       prune.run(Date.now());
       const token = randomBytes(32).toString('hex');
-      insert.run(digest(token).toString('hex'), user.id, Date.now() + sessionSeconds * 1000);
+      insert.run(tokenDigest(token), user.id, Date.now() + sessionSeconds * 1000);
       response.setHeader('Set-Cookie', cookie(token, sessionSeconds));
       return true;
     },
