@@ -1,0 +1,8 @@
+{
+  "candidateId": "settled-only",
+  "scope": {
+    "branch": "Mumbai",
+    "day": "2025-02-18"
+  },
+  "expected": 12000
+}
